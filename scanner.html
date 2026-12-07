@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Live Barcode Scanner</title>
+  <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
+  <style>
+    body { margin: 0; background: #0f172a; color: #fff; font-family: sans-serif; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; }
+    video { width: 92vw; max-width: 480px; border-radius: 12px; border: 2px solid #38bdf8; }
+    .info { margin-top: 12px; font-size: 14px; color: #cbd5e1; text-align: center; padding: 0 16px; }
+    button { margin-top: 14px; padding: 10px 20px; border: none; border-radius: 8px; background: #ef4444; color: #fff; font-weight: bold; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <video id="video" autoplay muted playsinline></video>
+  <div class="info" id="status">Meminta izin kamera belakang...</div>
+  <button onclick="window.close()">Batal / Tutup</button>
+
+  <script>
+    var codeReader = new ZXing.BrowserMultiFormatReader();
+    var statusEl = document.getElementById('status');
+
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false })
+      .then(function(stream) {
+        stream.getTracks().forEach(function(t) { t.stop(); });
+        statusEl.textContent = 'Arahkan kamera ke barcode / QR Code...';
+        return codeReader.decodeFromConstraints(
+          { video: { facingMode: { ideal: 'environment' } }, audio: false },
+          'video',
+          function(result, err) {
+            if (result) {
+              codeReader.reset();
+              var code = result.getText();
+              if (window.opener) {
+                window.opener.postMessage({ type: 'GAS_BARCODE_RESULT', code: code }, '*');
+              }
+              window.close();
+            }
+          }
+        );
+      })
+      .catch(function(err) {
+        statusEl.textContent = 'Kamera gagal diakses: ' + err.message;
+      });
+  </script>
+</body>
+</html>
