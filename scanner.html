@@ -7,38 +7,130 @@
   <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
   <style>
     body { margin: 0; background: #0f172a; color: #fff; font-family: sans-serif; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; }
-    video { width: 92vw; max-width: 480px; border-radius: 12px; border: 2px solid #38bdf8; }
+    .cam-wrap { position: relative; width: 92vw; max-width: 500px; }
+    video { width: 100%; border-radius: 12px; border: 2px solid #38bdf8; display: block; background: #000; }
+    .guide { position: absolute; top: 50%; left: 8%; right: 8%; height: 2px; background: rgba(239,68,68,0.85); box-shadow: 0 0 8px #ef4444; pointer-events: none; }
     .info { margin-top: 12px; font-size: 14px; color: #cbd5e1; text-align: center; padding: 0 16px; }
-    button { margin-top: 14px; padding: 10px 20px; border: none; border-radius: 8px; background: #ef4444; color: #fff; font-weight: bold; cursor: pointer; }
+    .actions { margin-top: 14px; display: flex; gap: 10px; }
+    button { padding: 10px 18px; border: none; border-radius: 8px; color: #fff; font-weight: bold; cursor: pointer; font-size: 14px; }
+    .btn-flash { background: #f59e0b; color: #0f172a; display: none; }
+    .btn-close { background: #ef4444; }
   </style>
 </head>
 <body>
-  <video id="video" autoplay muted playsinline></video>
-  <div class="info" id="status">Meminta izin kamera belakang...</div>
-  <button onclick="window.close()">Batal / Tutup</button>
+  <div class="cam-wrap">
+    <video id="video" autoplay muted playsinline></video>
+    <div class="guide"></div>
+  </div>
+  <div class="info" id="status">Membuka kamera HD...</div>
+  <div class="actions">
+    <button class="btn-flash" id="btnFlash" onclick="toggleFlash()">Nyalakan Senter</button>
+    <button class="btn-close" onclick="stopAndClose()">Batal / Tutup</button>
+  </div>
 
   <script>
-    var codeReader = new ZXing.BrowserMultiFormatReader();
+    var video = document.getElementById('video');
     var statusEl = document.getElementById('status');
+    var btnFlash = document.getElementById('btnFlash');
+    var activeStream = null;
+    var activeTrack = null;
+    var flashOn = false;
+    var scanning = true;
 
-    navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false })
+    function sendResultAndClose(code) {
+      if (!scanning) return;
+      scanning = false;
+      stopTracks();
+      if (window.opener) {
+        window.opener.postMessage({ type: 'GAS_BARCODE_RESULT', code: code }, '*');
+      }
+      window.close();
+    }
+
+    function stopTracks() {
+      if (activeStream) {
+        activeStream.getTracks().forEach(function(t) { t.stop(); });
+        activeStream = null;
+      }
+    }
+
+    function stopAndClose() {
+      scanning = false;
+      stopTracks();
+      window.close();
+    }
+
+    function toggleFlash() {
+      if (!activeTrack) return;
+      flashOn = !flashOn;
+      activeTrack.applyConstraints({ advanced: [{ torch: flashOn }] })
+        .then(function() {
+          btnFlash.textContent = flashOn ? 'Matikan Senter' : 'Nyalakan Senter';
+        })
+        .catch(function() {});
+    }
+
+    var constraints = {
+      video: {
+        facingMode: { ideal: 'environment' },
+        width: { ideal: 1920 },
+        height: { ideal: 1080 },
+        focusMode: { ideal: 'continuous' }
+      },
+      audio: false
+    };
+
+    navigator.mediaDevices.getUserMedia(constraints)
       .then(function(stream) {
-        stream.getTracks().forEach(function(t) { t.stop(); });
-        statusEl.textContent = 'Arahkan kamera ke barcode / QR Code...';
-        return codeReader.decodeFromConstraints(
-          { video: { facingMode: { ideal: 'environment' } }, audio: false },
-          'video',
-          function(result, err) {
-            if (result) {
-              codeReader.reset();
-              var code = result.getText();
-              if (window.opener) {
-                window.opener.postMessage({ type: 'GAS_BARCODE_RESULT', code: code }, '*');
-              }
-              window.close();
-            }
+        activeStream = stream;
+        video.srcObject = stream;
+        activeTrack = stream.getVideoTracks()[0];
+
+        // Cek apakah perangkat mendukung tombol Senter (Torch)
+        if (activeTrack && activeTrack.getCapabilities) {
+          var caps = activeTrack.getCapabilities();
+          if (caps && caps.torch) {
+            btnFlash.style.display = 'inline-block';
           }
-        );
+        }
+
+        video.play();
+
+        // Gunakan Native BarcodeDetector jika tersedia (Chrome Android), fallback ke ZXing TRY_HARDER
+        if ('BarcodeDetector' in window) {
+          statusEl.textContent = 'Mode HD + Native Scanner aktif. Arahkan ke barcode...';
+          var detector = new BarcodeDetector({
+            formats: ['code_128', 'code_39', 'code_93', 'codabar', 'ean_13', 'ean_8', 'itf', 'upc_a', 'upc_e', 'qr_code', 'data_matrix', 'pdf417', 'aztec']
+          });
+          var tickNative = function() {
+            if (!scanning) return;
+            if (video.readyState === video.HAVE_ENOUGH_DATA) {
+              detector.detect(video).then(function(barcodes) {
+                if (barcodes && barcodes.length > 0) {
+                  sendResultAndClose(barcodes[0].rawValue);
+                  return;
+                }
+                requestAnimationFrame(tickNative);
+              }).catch(function() {
+                requestAnimationFrame(tickNative);
+              });
+            } else {
+              requestAnimationFrame(tickNative);
+            }
+          };
+          requestAnimationFrame(tickNative);
+        } else {
+          statusEl.textContent = 'Mode HD + ZXing aktif. Arahkan ke barcode...';
+          var hints = new Map();
+          hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
+          var reader = new ZXing.BrowserMultiFormatReader(hints);
+          reader.decodeFromVideoElement(video, function(result, err) {
+            if (result) {
+              reader.reset();
+              sendResultAndClose(result.getText());
+            }
+          });
+        }
       })
       .catch(function(err) {
         statusEl.textContent = 'Kamera gagal diakses: ' + err.message;
